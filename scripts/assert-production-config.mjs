@@ -37,6 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   FORBIDDEN_IN_PRODUCTION_ARTIFACT,
   HOLD_UNTIL_CUTOVER_HOSTS,
+  PRODUCTION_ADDRESS_SUGGESTIONS_ENABLED,
   PRODUCTION_BACKEND_ORIGIN,
   PRODUCTION_ORDERS_PAUSED,
   PRODUCTION_ORDERS_PAUSED_PUBLIC,
@@ -85,10 +86,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  * the deployment got.
  *
  * "And nothing else" is load-bearing, and so is the fact that the set is fixed: the
- * last entry is not an address but the **launch mode** (`STOREFRONT_ORDERS_PAUSED`),
- * and a set comparison is what keeps it present. A minimum-count check would let the
- * pause be deleted from the overlay and the storefront would quietly start writing
- * orders on a deployment that cannot mark them paid.
+ * launch mode (`STOREFRONT_ORDERS_PAUSED`) and the address-suggestion switch are not
+ * addresses, and a set comparison is what keeps them present. A minimum-count check
+ * would let the pause be deleted from the overlay and the storefront would quietly
+ * start writing orders on a deployment that cannot mark them paid.
  */
 export const EXPECTED_VARS = {
   NEXT_PUBLIC_SITE_URL: PRODUCTION_SITE_ORIGIN,
@@ -112,6 +113,10 @@ export const EXPECTED_VARS = {
   // impossible to lose from a production build. See `src/lib/storefront/ordering.ts`.
   STOREFRONT_ORDERS_PAUSED: PRODUCTION_ORDERS_PAUSED,
   NEXT_PUBLIC_ORDERS_PAUSED: PRODUCTION_ORDERS_PAUSED_PUBLIC,
+  // Read by `/api/shippo/config` and the suggestions route at runtime. Keeping it in
+  // the fixed set means the release cannot quietly lose the flag and expose the
+  // feature on a deployment that was built to leave it off.
+  ADDRESS_SUGGESTIONS_ENABLED: PRODUCTION_ADDRESS_SUGGESTIONS_ENABLED,
 };
 
 function refuse(reason) {

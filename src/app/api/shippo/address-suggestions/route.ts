@@ -13,6 +13,7 @@
 
 import { NextResponse } from 'next/server';
 
+import { addressSuggestionsEnabled } from '@/lib/address/featureFlag';
 import {
   addressKey,
   buildAddressVariants,
@@ -30,6 +31,10 @@ import type { CheckoutShippingAddress } from '@/lib/shippo/types';
 const SUGGESTION_LIMIT = { limit: 12, windowMs: 60_000 };
 
 export async function POST(request: Request) {
+  if (!addressSuggestionsEnabled()) {
+    return NextResponse.json({ error: 'Not found.' }, { status: 404 });
+  }
+
   const origin = request.headers.get('origin');
   if (origin && !isAllowedRequestOrigin(origin, request.url)) {
     return NextResponse.json({ error: 'Origin not allowed.' }, { status: 403 });

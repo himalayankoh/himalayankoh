@@ -114,6 +114,17 @@ export const PRODUCTION_ORDERS_PAUSED = 'false';
 export const PRODUCTION_ORDERS_PAUSED_PUBLIC = PRODUCTION_ORDERS_PAUSED;
 
 /**
+ * The release switch for corrected-address suggestions.
+ *
+ * This is a runtime Worker variable, read by `/api/shippo/config` and by the
+ * suggestions route, so the feature can be turned off again without rebuilding the
+ * client. It lives here, and in the overlay and `EXPECTED_VARS`, so the fixed-variable
+ * guard cannot lose it: a production artifact that forgot the flag would expose the
+ * feature by omission rather than by a deliberate release decision.
+ */
+export const PRODUCTION_ADDRESS_SUGGESTIONS_ENABLED = 'true';
+
+/**
  * `pk_live_…`, and nothing else, for a production build.
  *
  * The shape check is deliberately loose about the body — Stripe has changed key

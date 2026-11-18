@@ -61,6 +61,7 @@ import {
 import {
   fetchAddressSuggestions,
   fetchShippoRates,
+  validateShippingAddressClient,
   type AddressValidationResponse,
 } from '../lib/shippo/client';
 import type { CheckoutShippingAddress, ShippoRate } from '../lib/shippo/types';
@@ -157,6 +158,7 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
   const [shippoRatesAttempted, setShippoRatesAttempted] = useState(false);
   const [addressValidation, setAddressValidation] = useState<AddressValidationResponse | null>(null);
   const [addressSuggestions, setAddressSuggestions] = useState<CheckoutShippingAddress[]>([]);
+  const [addressSuggestionsEnabled, setAddressSuggestionsEnabled] = useState(false);
   const [addressValidating, setAddressValidating] = useState(false);
   const [billingSameAsShipping, setBillingSameAsShipping] = useState(true);
   /**
@@ -409,10 +411,14 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
 
   useEffect(() => {
     getShippoClientConfig()
-      .then((config) => setShippoRuntimeEnabled(config.enabled))
+      .then((config) => {
+        setShippoRuntimeEnabled(config.enabled);
+        setAddressSuggestionsEnabled(config.addressSuggestionsEnabled === true);
+      })
       .catch((error) => {
         console.error('Unable to load Shippo config:', error);
         setShippoRuntimeEnabled(false);
+        setAddressSuggestionsEnabled(false);
       });
   }, []);
 
@@ -450,10 +456,18 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
       const shippingAddress = buildShippingAddress(form);
 
       try {
-        const suggestionResult = await fetchAddressSuggestions({
-          address: shippingAddress,
-          email: form.email,
-        });
+        const suggestionResult = addressSuggestionsEnabled
+          ? await fetchAddressSuggestions({
+              address: shippingAddress,
+              email: form.email,
+            })
+          : {
+              original: await validateShippingAddressClient({
+                address: shippingAddress,
+                email: form.email,
+              }),
+              suggestions: [] as CheckoutShippingAddress[],
+            };
         const validation = suggestionResult.original;
         setAddressValidation(validation);
         setAddressSuggestions(suggestionResult.suggestions);
@@ -538,6 +552,7 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
     return () => window.clearTimeout(timer);
   }, [
     shippoEnabled,
+    addressSuggestionsEnabled,
     items,
     form.fullName,
     form.addressLine1,

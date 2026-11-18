@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { addressSuggestionsEnabled } from '@/lib/address/featureFlag';
 import { resolveShippoConfigError } from '@/lib/shippo/config';
 
 export const runtime = 'nodejs';
@@ -13,6 +14,7 @@ export async function GET() {
   return NextResponse.json({
     enabled: isConfigured,
     configured: isConfigured,
+    addressSuggestionsEnabled: addressSuggestionsEnabled(),
     reason: configError,
   });
 }

@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { validate } = vi.hoisted(() => ({ validate: vi.fn() }));
+const { validate, feature } = vi.hoisted(() => ({
+  validate: vi.fn(),
+  feature: { enabled: true },
+}));
+
+vi.mock('@/lib/address/featureFlag', () => ({
+  addressSuggestionsEnabled: () => feature.enabled,
+}));
 
 vi.mock('@/lib/shippo/server/validateAddress', () => ({
   validateShippingAddress: validate,
@@ -54,6 +61,16 @@ function requestFor(value: CheckoutShippingAddress) {
 describe('POST /api/shippo/address-suggestions', () => {
   beforeEach(() => {
     validate.mockReset();
+    feature.enabled = true;
+  });
+
+  it('is unavailable while the feature flag is off', async () => {
+    feature.enabled = false;
+
+    const response = await POST(requestFor(address));
+
+    expect(response.status).toBe(404);
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it('returns the standard layout when the typed layout is ambiguous', async () => {

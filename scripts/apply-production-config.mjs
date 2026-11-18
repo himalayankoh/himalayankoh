@@ -54,6 +54,7 @@ process.stdout.write(
     `  NEXT_PUBLIC_WOOCOMMERCE_BASE_URL=${applied.vars.NEXT_PUBLIC_WOOCOMMERCE_BASE_URL}\n` +
     `  STOREFRONT_ORDERS_PAUSED=${applied.vars.STOREFRONT_ORDERS_PAUSED} ` +
     `(NEXT_PUBLIC_ORDERS_PAUSED=${applied.vars.NEXT_PUBLIC_ORDERS_PAUSED})\n` +
+    `  ADDRESS_SUGGESTIONS_ENABLED=${applied.vars.ADDRESS_SUGGESTIONS_ENABLED}\n` +
     `  compatibility_flags: ${applied.compatibility_flags.join(', ')}\n` +
     `  routes: no changes declared; existing production routing remains a separate preflight check\n`,
 );
