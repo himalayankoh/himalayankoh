@@ -43,7 +43,7 @@ import {
   validateCheckoutCartItems,
 } from '@/lib/orders/serverCreateOrder';
 import type { CreateOrderData } from '@/lib/orders/totals';
-import { checkoutTotalsFromWoo, stripeAmountMatchesWooOrder } from '@/lib/woo/checkoutPricing';
+import { checkoutTotalsFromWoo, verifyCheckoutAmount } from '@/lib/woo/checkoutPricing';
 import { HK_META, readWooOrderMeta, setWooOrderPaymentIntent } from '@/lib/woo/orders';
 
 const MIN_AMOUNT_CENTS = 50;
@@ -110,6 +110,17 @@ export async function POST(request: Request) {
     // The authoritative amount: the total WooCommerce saved on this order.
     const authoritative = checkoutTotalsFromWoo(reserved.raw);
     const amountCents = Math.round(authoritative.total * 100);
+    const amountInvariant = verifyCheckoutAmount(reserved.raw, amountCents, 'usd');
+    if (!amountInvariant.ok) {
+      console.error('[stripe/create-payment-intent] amount invariant failed:', {
+        orderId,
+        reason: amountInvariant.reason,
+      });
+      return NextResponse.json(
+        { error: 'We could not verify the order total. Please refresh your checkout and try again.' },
+        { status: 409 },
+      );
+    }
     if (amountCents < MIN_AMOUNT_CENTS) {
       return NextResponse.json({ error: 'Order total is below the minimum charge amount.' }, { status: 400 });
     }
@@ -121,7 +132,13 @@ export async function POST(request: Request) {
       try {
         const existing = await stripe.paymentIntents.retrieve(recordedIntentId);
         if (REUSABLE_INTENT_STATES.has(existing.status)) {
-          if (!stripeAmountMatchesWooOrder(reserved.raw, existing.amount, existing.currency)) {
+          const existingAmount = verifyCheckoutAmount(reserved.raw, existing.amount, existing.currency);
+          if (!existingAmount.ok) {
+            console.error('[stripe/create-payment-intent] existing intent invariant failed:', {
+              orderId,
+              paymentIntentId: existing.id,
+              reason: existingAmount.reason,
+            });
             return NextResponse.json({ error: 'The payment amount has changed. Review your checkout and try again.' }, { status: 409 });
           }
           return NextResponse.json({

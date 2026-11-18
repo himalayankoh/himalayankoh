@@ -173,10 +173,56 @@ describe('POST /api/stripe/create-payment-intent', () => {
     expect(await response.json()).toMatchObject({amount:50,totals:{subtotal:49.95,discountAmount:49.45,shippingCost:0,taxAmount:0,total:0.50}});
   });
 
+  it('charges the saved tax and shipping only when they add up to the saved total', async () => {
+    state.order = {
+      ...state.order,
+      total: '108.14',
+      total_tax: '8.24',
+      shipping_total: '0.00',
+      line_items: [{ quantity: 1, price: '99.90', subtotal: '99.90', total: '99.90' }],
+    };
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(200);
+    expect(stripeCalls.create[0].amount).toBe(10814);
+  });
+
+  it('blocks payment when the saved total disagrees with its tax or shipping components', async () => {
+    state.order = {
+      ...state.order,
+      total: '99.90',
+      total_tax: '8.24',
+      shipping_total: '0.00',
+      line_items: [{ quantity: 1, price: '99.90', subtotal: '99.90', total: '99.90' }],
+    };
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(409);
+    expect(stripeCalls.create).toEqual([]);
+  });
+
   it('refuses to reuse a payment whose amount no longer matches the saved order', async () => {
     state.recordedIntentId='pi_old';
-    state.order={...state.order,total:'0.50'};
+    state.order={...state.order,total:'0.50',line_items:[{quantity:1,price:'0.50',subtotal:'0.50',total:'0.50'}]};
     const response=await POST(request());
+    expect(response.status).toBe(409);
+    expect(stripeCalls.create).toEqual([]);
+  });
+
+  it('refuses an existing payment when the saved total no longer matches its components', async () => {
+    state.recordedIntentId = 'pi_old';
+    state.order = {
+      ...state.order,
+      total: '99.90',
+      shipping_total: '9.95',
+      total_tax: '0.00',
+      line_items: [{ quantity: 1, price: '99.90', subtotal: '99.90', total: '99.90' }],
+    };
+
+    const response = await POST(request());
+
     expect(response.status).toBe(409);
     expect(stripeCalls.create).toEqual([]);
   });
@@ -220,7 +266,11 @@ describe('POST /api/stripe/create-payment-intent', () => {
   });
 
   it('refuses an order below the minimum charge amount', async () => {
-    state.order = { ...state.order, total: '0.10' };
+    state.order = {
+      ...state.order,
+      total: '0.10',
+      line_items: [{ quantity: 1, price: '0.10', subtotal: '0.10', total: '0.10' }],
+    };
 
     const response = await POST(request());
 
