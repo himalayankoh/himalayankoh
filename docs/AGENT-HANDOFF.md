@@ -32,6 +32,11 @@ Every completed task must update this file **BEFORE** final commit.
 
 ## 3. Last Completed Work
 
+* **2026-12-14 — Checkout saved-address picker, honest Stripe mode, reset-mail sender** (`feat/checkout-amount-guard-address-suggestions`, Worker `7d670c4d-4798-4601-b834-ac09bb850500`):
+  * `/checkout` now loads the signed-in customer's saved addresses, fills the form from the default shipping address when the form is still empty, and renders a "Saved addresses" picker with a "Use a different address" control. Guest checkout is unchanged.
+  * The payment blurb used to default `stripeMode` to `'test'`, so "Test mode — Stripe test cards only" flashed on the live checkout before `/api/stripe/config` answered. The default is now `null`; the notice renders only when the server positively reports test mode (live reports `mode: live`).
+  * `hk-storefront/v1` password-reset mail now sends with the same explicit `From: … <ws@himalayankoh.com>` header as the confirmation mail. Without it WordPress sends as `wordpress@<host>`, which is not a sender the domain's records vouch for. **Not deployed**: the plugin file needs a WordPress admin upload, and the admin session is a login gate (see the report of this date).
+
 * **Loading / Flash / Dead-Endpoint Pass (this pass)** — measured on the deployed Worker, not inferred:
   * *Admin first paint*: cold `GET /admin` renders the admin shell's own skeleton (`Loading the admin console…` at ~120ms), then the dashboard's data at ~330ms; the legacy `Loading admin panel` screen never reaches the DOM (`legacyLoader: false` at 25ms sampling from document-start). No animation-frame stall > 200ms on `/`, `/products`, `/blog`, `/admin`.
   * *Route walk* `/admin → products → seo → orders → /admin`: no full-screen loader flash, no Server Components error, console errors 0, exceptions 0. Cold loads were TTFB 91–1502ms (WooCommerce reads dominate; `/blog` 352ms).

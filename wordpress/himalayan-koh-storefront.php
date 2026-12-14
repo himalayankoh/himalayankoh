@@ -1426,7 +1426,14 @@ function hk_storefront_request_password_reset( WP_REST_Request $request ) {
 			. "Choose a new one here (the link expires in 24 hours):\n\n"
 			. $url . "\n\n"
 			. "If this was not you, nothing has changed and you can ignore this message.\n",
-		array( 'Content-Type: text/plain; charset=UTF-8' )
+		array(
+			'Content-Type: text/plain; charset=UTF-8',
+			// The same explicit sender the confirmation mail uses. Without it
+			// WordPress sends as `wordpress@<host>`, an address the domain's own
+			// SPF/DKIM records do not vouch for, and mailbox providers drop the
+			// message — the shopper sees "Check your email" and nothing arrives.
+			'From: ' . wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) . ' <ws@himalayankoh.com>',
+		)
 	);
 
 	if ( ! $sent ) {

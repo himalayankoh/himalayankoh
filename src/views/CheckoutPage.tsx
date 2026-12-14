@@ -65,6 +65,7 @@ import {
   type AddressValidationResponse,
 } from '../lib/shippo/client';
 import type { CheckoutShippingAddress, ShippoRate } from '../lib/shippo/types';
+import { addressesApi, type SavedAddress } from '../lib/account/addresses';
 
 function pickDefaultShippoRateId(rates: ShippoRate[]): string | null {
   if (rates.length === 0) return null;
@@ -172,6 +173,17 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
    * is missing, because a summary of an incomplete address is a dead end.
    */
   const [addressEditing, setAddressEditing] = useState(true);
+  /**
+   * The signed-in customer's saved addresses, and which of them is in the form.
+   *
+   * The account portal has always let a customer keep a list of addresses, but the
+   * checkout never asked for it: it filled the name and email from the profile and
+   * left every street field blank, so a returning customer had to type an address
+   * the store already had (and could not see which of their saved ones they were
+   * using). These two pieces of state are what the picker below reads.
+   */
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [selectedSavedAddressId, setSelectedSavedAddressId] = useState<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
     // Retail is online-payment-only, so it must never *hold* `invoice` as its
     // selection even before the Stripe config has loaded. The legacy checkout
@@ -239,7 +251,12 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
   // fail-closed until the server has answered.
   const stripeEnabled = stripeConfig?.configured === true;
   const stripePublishableKey = stripeConfig?.publishableKey ?? '';
-  const stripeMode = stripeConfig?.mode ?? 'test';
+  // The mode the server reported, or `null` until it has answered. It must never
+  // default to `'test'`: the payment section renders before `/api/stripe/config`
+  // resolves, so a `'test'` default printed "Test mode — Stripe test cards only" on
+  // the live checkout for the moment before the live keys arrived. Only a mode the
+  // server positively reported as test may show that notice.
+  const stripeMode: 'test' | 'live' | null = stripeConfig?.mode ?? null;
   // The payment priority, decided by the server in `/api/stripe/config`: real Stripe
   // form when Stripe may charge, the staging-only simulator when it may not, and an
   // honest refusal otherwise. Reading one field rather than combining `configured`
@@ -408,6 +425,99 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
     // only the render layer hides, which is exactly the fallback this replaced.
     if (retailOnly) setPaymentMethod('stripe');
   }, [retailOnly]);
+
+  /**
+   * Puts one saved address into the shipping form.
+   *
+   * Only the fields a saved address owns are replaced; email and notes are the
+   * shopper's, not the address's. Clearing the validation state is deliberate —
+   * the stored row has not been checked against the carrier yet, and leaving a
+   * stale "Address verified" badge over an address it never saw would be a false
+   * claim.
+   */
+  const applySavedAddress = useCallback((address: SavedAddress) => {
+    setForm((current) => ({
+      ...current,
+      fullName: address.full_name || current.fullName,
+      phone: address.phone || current.phone,
+      addressLine1: address.address_line1,
+      addressLine2: address.address_line2 || '',
+      city: address.city,
+      state: address.state,
+      postalCode: address.postal_code,
+      country: address.country || current.country,
+    }));
+    setSelectedSavedAddressId(address.id);
+    setAddressValidation(null);
+    setAddressSuggestions([]);
+    setFieldErrors({});
+  }, []);
+
+  /** Back to an empty street entry; the saved row is no longer what is in the form. */
+  const clearSavedAddress = useCallback(() => {
+    setSelectedSavedAddressId(null);
+    setForm((current) => ({
+      ...current,
+      addressLine1: '',
+      addressLine2: '',
+      city: '',
+      state: '',
+      postalCode: '',
+    }));
+    setAddressValidation(null);
+    setAddressSuggestions([]);
+  }, []);
+
+  /**
+   * Loads the saved addresses of a signed-in customer, defaults first.
+   *
+   * The default shipping address is put in the form only when the form has no
+   * street address yet: a shopper who has started typing must not have their words
+   * replaced by a stored row. A guest, or a failed read, leaves the fields as they
+   * are — an address list is a convenience, never a gate.
+   */
+  useEffect(() => {
+    if (!user) {
+      setSavedAddresses([]);
+      setSelectedSavedAddressId(null);
+      return;
+    }
+
+    let cancelled = false;
+    addressesApi
+      .getAddresses()
+      .then((list) => {
+        if (cancelled) return;
+        setSavedAddresses(list);
+        const preferred = list.find((address) => address.is_default_shipping) ?? list[0];
+        if (!preferred) return;
+        setForm((current) => {
+          if (current.addressLine1.trim() || current.city.trim() || current.postalCode.trim()) {
+            return current;
+          }
+          setSelectedSavedAddressId(preferred.id);
+          return {
+            ...current,
+            fullName: current.fullName || preferred.full_name,
+            phone: current.phone || preferred.phone || '',
+            addressLine1: preferred.address_line1,
+            addressLine2: preferred.address_line2 || '',
+            city: preferred.city,
+            state: preferred.state,
+            postalCode: preferred.postal_code,
+            country: preferred.country || current.country,
+          };
+        });
+      })
+      .catch(() => {
+        // Signed out between render and read, or the list is unreachable: the
+        // customer types the address, exactly as before.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   useEffect(() => {
     getShippoClientConfig()
@@ -635,6 +745,8 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
       setAddressValidation(null);
       setAddressSuggestions([]);
       setShippingSelected(false);
+      // The form no longer holds the saved row, so no saved row may read as chosen.
+      setSelectedSavedAddressId(null);
     }
   };
 
@@ -1147,6 +1259,59 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
                   </button>
                 )}
               </div>
+
+              {savedAddresses.length > 0 && (addressEditing || !addressReady) && (
+                <div className="mb-4 rounded-xl border border-himalayan/20 bg-himalayan-lighter/50 p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-charcoal-light">
+                    Saved addresses
+                  </p>
+                  <div className="mt-2 space-y-2">
+                    {savedAddresses.map((address) => {
+                      const selected = selectedSavedAddressId === address.id;
+                      return (
+                        <button
+                          key={address.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => applySavedAddress(address)}
+                          className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
+                            selected
+                              ? 'border-himalayan bg-white ring-1 ring-himalayan/30'
+                              : 'border-himalayan-line/70 bg-white hover:border-himalayan/40'
+                          }`}
+                        >
+                          <RadioDot selected={selected} />
+                          <span className="min-w-0 flex-1 text-sm">
+                            <span className="block font-semibold text-charcoal">
+                              {address.full_name}
+                              {address.label ? (
+                                <span className="font-normal text-charcoal-light"> · {address.label}</span>
+                              ) : null}
+                            </span>
+                            <span className="mt-0.5 block text-xs leading-5 text-charcoal-light">
+                              {[
+                                address.address_line1,
+                                address.address_line2,
+                                `${address.city}, ${address.state} ${address.postal_code}`,
+                                address.country,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={clearSavedAddress}
+                      className="text-xs font-semibold text-himalayan transition-colors hover:text-himalayan-dark"
+                    >
+                      Use a different address
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {addressReady && !addressEditing && (
                 <div className="rounded-xl border border-himalayan-line/70 bg-warm-white px-4 py-3">
