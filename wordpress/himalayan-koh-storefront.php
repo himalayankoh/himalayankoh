@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Himalayan Koh — Storefront Account State
  * Description:       Custom tables and REST endpoints for the state WordPress does not already own: per-account storefront state (wishlist, saved addresses, cart binding), the customer operations WooCommerce exposes no REST route for (sign-in, account creation, password reset), and the app's site-content bridge (settings, category-hub overrides, first-party events, newsletter/contact submissions, HK blog fields). This is the WordPress side of the app's Supabase → WordPress migration; the Next.js app talks to the hk-storefront/v1 namespace below.
- * Version:           1.5.8
+ * Version:           1.6.2
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Himalayan Koh
@@ -830,20 +830,103 @@ function hk_storefront_require_customer_id( $raw ) {
 	return $id;
 }
 
-/** The customer's name, preferring the name parts WooCommerce records. */
+/** The customer's name, preferring the name parts WooCommerce records. Never exposes generated usernames. */
 function hk_storefront_customer_name( $user ) {
+	$login = strtolower( trim( (string) $user->user_login ) );
+	$is_real_name = function ( $candidate ) use ( $login ) {
+		$trimmed = trim( (string) $candidate );
+		if ( $trimmed === '' ) {
+			return false;
+		}
+		if ( $login !== '' && strtolower( $trimmed ) === $login ) {
+			return false;
+		}
+		return true;
+	};
+
 	$first = trim( (string) get_user_meta( $user->ID, 'first_name', true ) );
 	$last  = trim( (string) get_user_meta( $user->ID, 'last_name', true ) );
 	$name  = trim( $first . ' ' . $last );
-	if ( $name !== '' ) {
+	if ( $is_real_name( $name ) ) {
 		return $name;
 	}
-	$display = trim( (string) $user->display_name );
-	if ( $display !== '' && $display !== $user->user_login ) {
-		return $display;
+	foreach ( array( 'billing', 'shipping' ) as $prefix ) {
+		$p_first = trim( (string) get_user_meta( $user->ID, $prefix . '_first_name', true ) );
+		$p_last  = trim( (string) get_user_meta( $user->ID, $prefix . '_last_name', true ) );
+		$p_name  = trim( $p_first . ' ' . $p_last );
+		if ( $is_real_name( $p_name ) ) {
+			return $p_name;
+		}
 	}
-	return (string) $user->user_login;
+	if ( $is_real_name( $user->display_name ) ) {
+		return trim( (string) $user->display_name );
+	}
+	return '';
 }
+
+/**
+ * Align the SMTP/Exim envelope Sender (Return-Path) with `@himalayankoh.com`
+ * From headers so SPF and DMARC align on Outlook/MSN/Hotmail, and generate a
+ * matching plain-text AltBody for HTML emails (`multipart/alternative`).
+ */
+add_action(
+	'phpmailer_init',
+	function ( $phpmailer ) {
+		if ( ! empty( $phpmailer->From ) && preg_match( '/@himalayankoh\.com$/i', (string) $phpmailer->From ) ) {
+			$phpmailer->Sender = (string) $phpmailer->From;
+		}
+		if ( 'text/html' === strtolower( (string) $phpmailer->ContentType ) && empty( $phpmailer->AltBody ) && ! empty( $phpmailer->Body ) ) {
+			$text = preg_replace( '#<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>#is', '$2 ($1)', (string) $phpmailer->Body );
+			$text = preg_replace( '#<(?:br|/p|/h[1-6]|/div|/li)\b[^>]*>#i', "\n", (string) $text );
+			$text = wp_strip_all_tags( (string) $text );
+			$text = html_entity_decode( (string) $text, ENT_QUOTES, 'UTF-8' );
+			$text = preg_replace( "/\n{3,}/", "\n\n", trim( (string) $text ) );
+			if ( $text !== '' ) {
+				$phpmailer->AltBody = $text;
+			}
+		}
+	}
+);
+
+/**
+ * Suppress WooCommerce's built-in "New account" email for the entire request
+ * when registering through the headless storefront (so deferred shutdown emails
+ * cannot fire a duplicate mail containing the generated username).
+ */
+add_filter(
+	'woocommerce_email_enabled_customer_new_account',
+	function ( $enabled ) {
+		if ( ! empty( $GLOBALS['hk_storefront_suppress_wc_new_account'] ) ) {
+			return false;
+		}
+		return $enabled;
+	},
+	999
+);
+
+/**
+ * Safety net: if any WooCommerce welcome email still fires through wp_mail()
+ * (e.g. from checkout/admin account creation), strip the generated username
+ * sentence and instruct the shopper to use their email address to sign in.
+ */
+add_filter(
+	'wp_mail',
+	function ( $args ) {
+		if ( ! empty( $args['message'] ) && is_string( $args['message'] ) ) {
+			$msg = $args['message'];
+			if ( stripos( $msg, 'Your username' ) !== false || stripos( $msg, 'username has been automatically generated' ) !== false ) {
+				$msg = preg_replace(
+					'/Your username (?:has been automatically generated|is)\s*(?:<[^>]+>)?[^\r\n.<]+(?:<\/[^>]+>)?\.?/i',
+					'Use your email address to sign in.',
+					$msg
+				);
+				$args['message'] = $msg;
+			}
+		}
+		return $args;
+	},
+	999
+);
 
 /**
  * The identity the app needs to mint a customer session.
@@ -950,25 +1033,44 @@ function hk_storefront_send_email_verification( $user, $origin ) {
 
 	$url = add_query_arg(
 		array(
-			'login' => rawurlencode( $user->user_login ),
+			'login' => rawurlencode( $user->user_email ),
 			'key'   => rawurlencode( $token ),
 		),
 		$origin . '/verify-email'
 	);
 
+	$customer_name = hk_storefront_customer_name( $user );
+	$greeting      = $customer_name !== '' ? 'Hi ' . esc_html( $customer_name ) . ',' : 'Hi,';
+	$safe_url      = esc_url( $url );
+	$html_body     = '<div style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#faf7f4;padding:32px 16px;color:#2f2a26;">'
+		. '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e6ddd6;border-radius:14px;overflow:hidden;">'
+		. '<div style="background:#c45c26;padding:20px 28px;text-align:center;">'
+		. '<span style="color:#ffffff;font-size:18px;font-weight:700;letter-spacing:0.08em;">HIMALAYAN KOH</span>'
+		. '</div>'
+		. '<div style="padding:28px;">'
+		. '<h1 style="margin:0 0 12px;font-size:20px;color:#2f2a26;">Confirm your email address</h1>'
+		. '<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#4a433d;">' . $greeting . '</p>'
+		. '<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#4a433d;">Welcome to Himalayan Koh! Confirm your email address to activate your account. <strong>Use your email address to sign in.</strong></p>'
+		. '<p style="margin:0 0 24px;text-align:center;">'
+		. '<a href="' . $safe_url . '" style="display:inline-block;background:#c45c26;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 26px;border-radius:10px;">Confirm Email Address</a>'
+		. '</p>'
+		. '<p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#6b625b;">This confirmation link expires in 48 hours. If you did not create this account, you can safely ignore this message.</p>'
+		. '<p style="margin:0;font-size:12px;line-height:1.5;color:#8a8078;word-break:break-all;">If the button does not work, copy and paste this link into your browser:<br>' . $safe_url . '</p>'
+		. '</div>'
+		. '<div style="background:#faf7f4;padding:16px 28px;border-top:1px solid #e6ddd6;font-size:12px;color:#6b625b;text-align:center;">'
+		. 'Himalayan Koh · <a href="mailto:support@himalayankoh.com" style="color:#c45c26;text-decoration:none;">support@himalayankoh.com</a> · (832) 224-6466'
+		. '</div>'
+		. '</div>'
+		. '</div>';
+
 	return wp_mail(
 		$user->user_email,
-		sprintf( '[%s] Confirm your email address', wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ),
-		"Welcome to " . wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) . ".\n\n"
-			. "Confirm this address to activate your account (the link expires in 48 hours):\n\n"
-			. $url . "\n\n"
-			. "If you did not create this account, you can ignore this message.\n",
+		'Confirm your Himalayan Koh account',
+		$html_body,
 		array(
-			'Content-Type: text/plain; charset=UTF-8',
-			// An explicit sender on the store's own domain: WordPress's default
-			// `wordpress@<host>` is sent from a hostname with no SPF record of its
-			// own, which is the usual reason a confirmation lands in spam.
-			'From: ' . wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) . ' <ws@himalayankoh.com>',
+			'Content-Type: text/html; charset=UTF-8',
+			'From: Himalayan Koh <support@himalayankoh.com>',
+			'Reply-To: Himalayan Koh Support <support@himalayankoh.com>',
 		)
 	);
 }
@@ -1276,7 +1378,20 @@ function hk_storefront_customer_register( WP_REST_Request $request ) {
 		);
 	}
 
-	$customer_id = wc_create_new_customer( $email, hk_storefront_unique_username( $email ), $password );
+	$name_parts  = $name !== '' ? explode( ' ', $name, 2 ) : array();
+	$create_args = array();
+	if ( ! empty( $name_parts[0] ) ) {
+		$create_args['first_name'] = $name_parts[0];
+	}
+	if ( ! empty( $name_parts[1] ) ) {
+		$create_args['last_name'] = $name_parts[1];
+	}
+
+	// Suppress WooCommerce's built-in "New account" email for the rest of this
+	// request (including any shutdown-deferred transactional emails) so the
+	// customer gets only our single branded verification email below.
+	$GLOBALS['hk_storefront_suppress_wc_new_account'] = true;
+	$customer_id = wc_create_new_customer( $email, hk_storefront_unique_username( $email ), $password, $create_args );
 	if ( is_wp_error( $customer_id ) ) {
 		return new WP_Error(
 			'hk_storefront_register_failed',
@@ -1286,11 +1401,12 @@ function hk_storefront_customer_register( WP_REST_Request $request ) {
 	}
 
 	if ( $name !== '' ) {
-		$parts = explode( ' ', $name, 2 );
 		wp_update_user( array( 'ID' => $customer_id, 'display_name' => $name ) );
-		update_user_meta( $customer_id, 'first_name', $parts[0] );
-		if ( isset( $parts[1] ) ) {
-			update_user_meta( $customer_id, 'last_name', $parts[1] );
+		if ( ! empty( $name_parts[0] ) ) {
+			update_user_meta( $customer_id, 'first_name', $name_parts[0] );
+		}
+		if ( ! empty( $name_parts[1] ) ) {
+			update_user_meta( $customer_id, 'last_name', $name_parts[1] );
 		}
 	}
 
@@ -1413,26 +1529,44 @@ function hk_storefront_request_password_reset( WP_REST_Request $request ) {
 
 	$url = add_query_arg(
 		array(
-			'login' => rawurlencode( $user->user_login ),
+			'login' => rawurlencode( $user->user_email ),
 			'key'   => rawurlencode( $key ),
 		),
 		$origin . '/reset-password'
 	);
 
+	$customer_name = hk_storefront_customer_name( $user );
+	$greeting      = $customer_name !== '' ? 'Hi ' . esc_html( $customer_name ) . ',' : 'Hi,';
+	$safe_url      = esc_url( $url );
+	$html_body = '<div style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#faf7f4;padding:32px 16px;color:#2f2a26;">'
+		. '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e6ddd6;border-radius:14px;overflow:hidden;">'
+		. '<div style="background:#c45c26;padding:20px 28px;text-align:center;">'
+		. '<span style="color:#ffffff;font-size:18px;font-weight:700;letter-spacing:0.08em;">HIMALAYAN KOH</span>'
+		. '</div>'
+		. '<div style="padding:28px;">'
+		. '<h1 style="margin:0 0 12px;font-size:20px;color:#2f2a26;">Reset your password</h1>'
+		. '<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#4a433d;">' . $greeting . '</p>'
+		. '<p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#4a433d;">We received a request to reset the password for your Himalayan Koh account. Click the button below to choose a new password:</p>'
+		. '<p style="margin:0 0 24px;text-align:center;">'
+		. '<a href="' . $safe_url . '" style="display:inline-block;background:#c45c26;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 26px;border-radius:10px;">Reset Password</a>'
+		. '</p>'
+		. '<p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#6b625b;">This link expires in 24 hours and can only be used once. If you did not request a password reset, you can safely ignore this email—your account remains secure.</p>'
+		. '<p style="margin:0;font-size:12px;line-height:1.5;color:#8a8078;word-break:break-all;">If the button does not work, copy and paste this link into your browser:<br>' . $safe_url . '</p>'
+		. '</div>'
+		. '<div style="background:#faf7f4;padding:16px 28px;border-top:1px solid #e6ddd6;font-size:12px;color:#6b625b;text-align:center;">'
+		. 'Himalayan Koh · <a href="mailto:support@himalayankoh.com" style="color:#c45c26;text-decoration:none;">support@himalayankoh.com</a> · (832) 224-6466'
+		. '</div>'
+		. '</div>'
+		. '</div>';
+
 	$sent = wp_mail(
 		$user->user_email,
-		sprintf( '[%s] Reset your password', wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) ),
-		"Someone asked to reset the password for this account.\n\n"
-			. "Choose a new one here (the link expires in 24 hours):\n\n"
-			. $url . "\n\n"
-			. "If this was not you, nothing has changed and you can ignore this message.\n",
+		'Reset your Himalayan Koh password',
+		$html_body,
 		array(
-			'Content-Type: text/plain; charset=UTF-8',
-			// The same explicit sender the confirmation mail uses. Without it
-			// WordPress sends as `wordpress@<host>`, an address the domain's own
-			// SPF/DKIM records do not vouch for, and mailbox providers drop the
-			// message — the shopper sees "Check your email" and nothing arrives.
-			'From: ' . wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) . ' <ws@himalayankoh.com>',
+			'Content-Type: text/html; charset=UTF-8',
+			'From: Himalayan Koh <support@himalayankoh.com>',
+			'Reply-To: Himalayan Koh Support <support@himalayankoh.com>',
 		)
 	);
 
@@ -1475,11 +1609,12 @@ function hk_storefront_reset_customer_password( WP_REST_Request $request ) {
 		);
 	}
 
-	// The link carries the login urlencoded and the browser hands it back decoded,
-	// so it arrives here as the plain username. Whether to decode again is moot
-	// anyway: a WordPress username is strict-sanitised to `[a-z0-9 _.-@]`, so it
-	// never contains a `%` to begin with.
-	$user = check_password_reset_key( $key, $login );
+	// The link passes the email address (or, for older links, the username) as
+	// `login`, so resolve the account first and hand `user_login` to WordPress's
+	// `check_password_reset_key()` while never exposing the generated username in emails.
+	$target_user    = hk_storefront_find_user( $login );
+	$resolved_login = ( $target_user instanceof WP_User ) ? $target_user->user_login : $login;
+	$user           = check_password_reset_key( $key, $resolved_login );
 	if ( is_wp_error( $user ) ) {
 		return new WP_Error(
 			'hk_storefront_reset_key_invalid',
@@ -3641,3 +3776,34 @@ function hk_storefront_add_image_srcset( $response, $object, $request ) {
 	return $response;
 }
 add_filter( 'woocommerce_rest_prepare_product_object', 'hk_storefront_add_image_srcset', 10, 3 );
+
+/**
+ * WooCommerce REST v3 `POST /wc/v3/orders` calls `calculate_totals(false)`
+ * (`$and_taxes = false`), leaving `total_tax` at `0.00` even when the store's
+ * tax settings and product tax class apply tax (e.g. 8.25% in Texas). When the
+ * storefront marks a newly reserved order with `_hk_calc_taxes = yes`,
+ * recalculate totals with taxes enabled so the WooCommerce order and Stripe
+ * PaymentIntent match the Store API cart tax to the cent.
+ */
+function hk_storefront_rest_calculate_order_taxes( $order, $request, $creating ) {
+	if ( ! $creating || ! $order instanceof WC_Order ) {
+		return;
+	}
+	if ( 'yes' !== (string) $order->get_meta( '_hk_calc_taxes', true ) ) {
+		return;
+	}
+	$order->calculate_totals( true );
+	$order->save();
+}
+add_action( 'woocommerce_rest_insert_shop_order_object', 'hk_storefront_rest_calculate_order_taxes', 20, 3 );
+
+/**
+ * WooCommerce increments coupon usage as soon as an order is saved in `pending`
+ * status, which locks single-use coupons even when Stripe payment is never
+ * completed. Defer usage counting until the order moves to `processing`,
+ * `completed`, or `on-hold`.
+ */
+function hk_storefront_defer_pending_coupon_usage() {
+	remove_action( 'woocommerce_order_status_pending', 'wc_update_coupon_usage_counts', 10 );
+}
+add_action( 'init', 'hk_storefront_defer_pending_coupon_usage', 20 );
