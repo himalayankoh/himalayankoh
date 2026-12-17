@@ -21,6 +21,7 @@ const store = vi.hoisted(() => ({
   readStoreCart: vi.fn(),
   addStoreCartItem: vi.fn(),
   updateStoreCartItem: vi.fn(),
+  setStoreCartCoupon: vi.fn(),
   mapStoreCart: vi.fn((cart: { lines?: unknown[] }) => ({ items: cart.lines ?? [] })),
 }));
 
@@ -28,6 +29,7 @@ vi.mock('@/lib/woo/storeCart', () => ({
   readStoreCart: store.readStoreCart,
   addStoreCartItem: store.addStoreCartItem,
   updateStoreCartItem: store.updateStoreCartItem,
+  setStoreCartCoupon: store.setStoreCartCoupon,
   mapStoreCart: store.mapStoreCart,
 }));
 
@@ -75,7 +77,7 @@ function useWordPress(routes: WordPressStubRoute[]): WordPressStub {
  * is read raw (`id`, `quantity`) because its lines are only ever added.
  */
 function stubCarts(
-  carts: Record<string, { lines?: unknown[]; items?: unknown[] }>
+  carts: Record<string, { lines?: unknown[]; items?: unknown[]; coupons?: Array<{ code?: string }> }>
 ) {
   store.readStoreCart.mockImplementation(async (session: { cartToken: string | null }) => ({
     cart: carts[session.cartToken ?? ''] ?? {},
@@ -90,6 +92,7 @@ describe('the cart that follows the account', () => {
       .mockImplementation(async (session) => ({ cart: {}, session }));
     store.addStoreCartItem.mockReset().mockImplementation(async (session) => ({ session, cart: {} }));
     store.updateStoreCartItem.mockReset().mockImplementation(async (session) => ({ session, cart: {} }));
+    store.setStoreCartCoupon.mockReset().mockImplementation(async (session) => ({ session, cart: {} }));
     store.mapStoreCart.mockImplementation((cart: { lines?: unknown[] }) => ({ items: cart.lines ?? [] }));
   });
 
@@ -236,5 +239,70 @@ describe('the cart that follows the account', () => {
 
     expect(await clearAccountCart(CUSTOMER_ID)).toBe(true);
     expect(wp.callsTo(CART_SESSION, 'DELETE')[0].query.get('customerId')).toBe(String(CUSTOMER_ID));
+  });
+
+  it('carries the guest cart coupon into the adopted account cart when the account cart has none', async () => {
+    const wp = useWordPress(activePlugin());
+    const rotated = { cartToken: 'acct-cart-coupon', nonce: 'acct-nonce-coupon' };
+    store.setStoreCartCoupon.mockResolvedValueOnce({ session: rotated, cart: {} });
+    stubCarts({
+      'acct-cart': { lines: [], coupons: [] },
+      'guest-cart': {
+        items: [{ id: 1, quantity: 2 }],
+        coupons: [{ code: 'WELCOME10' }],
+      },
+    });
+
+    const result = await adoptAccountCart(CUSTOMER_ID, GUEST);
+
+    expect(store.setStoreCartCoupon).toHaveBeenCalledWith(
+      expect.objectContaining(ACCOUNT),
+      'WELCOME10'
+    );
+    expect(result.session).toEqual(rotated);
+    expect(result.error).toBeNull();
+    expect(wp.callsTo(CART_SESSION, 'POST')[0].body).toMatchObject({
+      customerId: CUSTOMER_ID,
+      cartToken: 'acct-cart-coupon',
+      nonce: 'acct-nonce-coupon',
+    });
+  });
+
+  it('does not re-apply a coupon the account cart already carries', async () => {
+    useWordPress(activePlugin());
+    stubCarts({
+      'acct-cart': { lines: [], coupons: [{ code: 'welcome10' }] },
+      'guest-cart': {
+        items: [{ id: 1, quantity: 1 }],
+        coupons: [{ code: 'WELCOME10' }],
+      },
+    });
+
+    const result = await adoptAccountCart(CUSTOMER_ID, GUEST);
+
+    expect(result.error).toBeNull();
+    expect(store.setStoreCartCoupon).not.toHaveBeenCalled();
+  });
+
+  it('keeps the merged account cart when the store rejects the guest coupon on adoption', async () => {
+    const wp = useWordPress(activePlugin());
+    store.setStoreCartCoupon.mockRejectedValueOnce(new Error('Coupon usage limit has been reached.'));
+    stubCarts({
+      'acct-cart': { lines: [] },
+      'guest-cart': {
+        items: [{ id: 2, quantity: 3 }],
+        coupons: [{ code: 'ONCEONLY' }],
+      },
+    });
+
+    const result = await adoptAccountCart(CUSTOMER_ID, GUEST);
+
+    expect(store.setStoreCartCoupon).toHaveBeenCalledWith(
+      expect.objectContaining(ACCOUNT),
+      'ONCEONLY'
+    );
+    expect(result.merged).toBe(1);
+    expect(result.error).toBeNull();
+    expect(wp.callsTo(CART_SESSION, 'POST')).toHaveLength(1);
   });
 });

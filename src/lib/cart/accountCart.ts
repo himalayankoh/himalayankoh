@@ -39,6 +39,7 @@ import {
   addStoreCartItem,
   mapStoreCart,
   readStoreCart,
+  setStoreCartCoupon,
   updateStoreCartItem,
   type CartSession,
 } from '@/lib/woo/storeCart';
@@ -171,6 +172,23 @@ export async function adoptAccountCart(
         const updated = await updateStoreCartItem(session, existing.key, quantity);
         session = updated.session;
         merged += 1;
+      }
+
+      const guestCoupon = (guestCart.cart.coupons ?? [])
+        .map((coupon) => String(coupon.code ?? '').trim())
+        .find(Boolean);
+      if (guestCoupon) {
+        const accountCoupons = (accountCart.cart.coupons ?? []).map((coupon) =>
+          String(coupon.code ?? '').trim().toLowerCase()
+        );
+        if (!accountCoupons.includes(guestCoupon.toLowerCase())) {
+          try {
+            const applied = await setStoreCartCoupon(session, guestCoupon);
+            session = applied.session;
+          } catch {
+            // A coupon the store rejects for this account must not discard merged items.
+          }
+        }
       }
     }
 

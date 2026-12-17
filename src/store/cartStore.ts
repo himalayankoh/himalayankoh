@@ -217,6 +217,33 @@ async function loadCart() {
   }
 }
 
+/**
+ * Re-reads the cart from `/api/cart` after the server swaps the session cookie
+ * (for example, when customer sign-in adopts and merges the account cart).
+ */
+export async function reloadCart(): Promise<void> {
+  return enqueue(async () => {
+    isLoading = true;
+    emitChange();
+    try {
+      const view = await remote(() => cartClient.read());
+      if (view) {
+        mode = 'remote';
+        applyView(view);
+      } else {
+        cartItems = readLocalCart();
+        emitChange();
+      }
+      loaded = true;
+    } catch (error) {
+      console.error('Failed to reload cart:', error);
+    } finally {
+      isLoading = false;
+      emitChange();
+    }
+  });
+}
+
 export function useCart() {
   const items = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 

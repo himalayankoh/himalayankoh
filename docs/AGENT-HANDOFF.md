@@ -32,6 +32,16 @@ Every completed task must update this file **BEFORE** final commit.
 
 ## 3. Last Completed Work
 
+* **2026-12-17 — Preview test-cart link for guest checkout sign-in QA** (`feat/checkout-amount-guard-address-suggestions`):
+  * Added staging-only `GET /preview/cart` (`src/app/(main)/preview/cart/route.ts`, `src/lib/cart/previewSeed.ts`): starts a fresh guest WooCommerce cart with 2 × 16 oz jar (`2653`) and 1 × 45 lb livestock bag (`2716`), applies the welcome coupon `HKWELCOME10`, writes the cart session cookies and redirects to `/checkout`. A production build or production host answers 404; no order, payment or fulfilment is created.
+  * Tests: `src/lib/cart/previewSeed.test.ts`, `src/app/(main)/preview/cart/route.test.ts`; focused suites 28 passed, `tsc --noEmit` clean, eslint 0 errors. Staging preview deploy to be verified after build.
+
+* **2026-12-16 — Checkout sign-in prompt, guest coupon carry-over & SPA cart reload** (`feat/checkout-amount-guard-address-suggestions`):
+  * Added the signed-out **Contact information** sign-in prompt on `/checkout` (`src/views/CheckoutPage.tsx`) in exact top-to-bottom order (`Contact information` → `Already have an account? Sign in` linking to `/login?from=%2Fcheckout` → `Checking out as a guest? No account needed.` → `Email address`), keeping guest checkout directly usable without any interstitial screen and prefilling email/name/phone when auth state resolves.
+  * Updated `adoptAccountCart` (`src/lib/cart/accountCart.ts`) so a guest cart's applied coupon is carried over to the adopted account cart on sign-in without discarding merged line items if the store rejects the coupon.
+  * Added `reloadCart()` (`src/store/cartStore.ts`) and called it after `signInWithCustomerPassword` in `src/context/AuthContext.tsx` so in-SPA sign-in refreshes the browser's cart lines, quantities, and applied coupons before returning to `/checkout`.
+  * Verified with TDD tests (`CheckoutContactSignIn.test.tsx`, `cartStore.reload.test.tsx`, `accountCart.test.ts`), full Vitest suite (253 files, 2,603 passing tests), `tsc --noEmit`, and a clean staging `vinext build` (`dist/` verified via `assert-staging-config.mjs`). `CLOUDFLARE_API_TOKEN` is absent in this workspace, so pushing `dist/` to `preview.himalayankoh.com` awaits `npm run deploy:staging` with Cloudflare credentials.
+
 * **2026-12-14 — Checkout saved-address picker, honest Stripe mode, reset-mail sender** (`feat/checkout-amount-guard-address-suggestions`, Worker `7d670c4d-4798-4601-b834-ac09bb850500`):
   * `/checkout` now loads the signed-in customer's saved addresses, fills the form from the default shipping address when the form is still empty, and renders a "Saved addresses" picker with a "Use a different address" control. Guest checkout is unchanged.
   * The payment blurb used to default `stripeMode` to `'test'`, so "Test mode — Stripe test cards only" flashed on the live checkout before `/api/stripe/config` answered. The default is now `null`; the notice renders only when the server positively reports test mode (live reports `mode: live`).

@@ -477,6 +477,28 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
    * are — an address list is a convenience, never a gate.
    */
   useEffect(() => {
+    if (!user && !profile) return;
+    setForm((current) => {
+      const nextEmail = current.email.trim() ? current.email : user?.email || '';
+      const nextPhone = current.phone.trim() ? current.phone : profile?.phone || '';
+      const nextFullName = current.fullName.trim() ? current.fullName : profile?.full_name || '';
+      if (
+        nextEmail === current.email &&
+        nextPhone === current.phone &&
+        nextFullName === current.fullName
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        email: nextEmail,
+        phone: nextPhone,
+        fullName: nextFullName,
+      };
+    });
+  }, [user, profile]);
+
+  useEffect(() => {
     if (!user) {
       setSavedAddresses([]);
       setSelectedSavedAddressId(null);
@@ -1212,11 +1234,22 @@ export default function CheckoutPage({ retailOnly = false }: { retailOnly?: bool
         <div className="grid items-start gap-4 lg:grid-cols-3 lg:gap-6">
           <div className="space-y-3 lg:col-span-2">
             <section className="rounded-xl border border-himalayan-line/60 bg-white p-3 shadow-sm sm:p-4">
-              <h2 className="mb-1 font-serif text-base font-bold text-charcoal sm:text-lg">Contact information</h2>
+              <h2 className="mb-1.5 font-serif text-base font-bold text-charcoal sm:text-lg">Contact information</h2>
               {!user && (
-                <p className="mb-3 text-xs text-charcoal-light">
-                  Guest checkout · No account needed.
-                </p>
+                <div className="mb-3 space-y-1">
+                  <p className="text-sm text-charcoal">
+                    Already have an account?{' '}
+                    <Link
+                      to="/login?from=%2Fcheckout"
+                      className="rounded-sm font-semibold text-himalayan underline decoration-himalayan/70 underline-offset-4 transition-colors hover:text-himalayan-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-himalayan/40"
+                    >
+                      Sign in
+                    </Link>
+                  </p>
+                  <p className="text-xs text-charcoal-light sm:text-sm">
+                    Checking out as a guest? No account needed.
+                  </p>
+                </div>
               )}
               <div className="grid md:grid-cols-2 gap-4">
                 <Field label="Email address" error={fieldErrors.email}>

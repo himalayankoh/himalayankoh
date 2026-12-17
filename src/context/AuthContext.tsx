@@ -22,6 +22,7 @@ import {
   signInWithCustomerPassword,
   type CustomerUser,
 } from '../lib/auth/customerClient';
+import { reloadCart } from '../store/cartStore';
 
 interface AuthContextType {
   user: SessionUser | null;
@@ -542,6 +543,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // longer consulted — customer accounts have moved, so a Supabase failure here
       // would only replace an honest "wrong password" with a configuration error.
       const customerSession = await signInWithCustomerPassword(data.email, data.password);
+      await reloadCart();
       profileRequestId.current += 1;
       setUser(customerUserToSessionUser(customerSession.user));
       setSession(
